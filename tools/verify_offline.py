@@ -61,6 +61,7 @@ SAFE_TEST_MODULES = (
     "tools.test_v88_forge_geometry",
     "tools.test_validate_galberik_offsets",
     "tools.test_validate_issue371_triage",
+    "tools.test_validate_opmc_pmu_reconciliation",
     "tools.test_validate_p693_free",
     "tools.test_validate_p973_got_transfer",
     "tools.test_vps_setup",

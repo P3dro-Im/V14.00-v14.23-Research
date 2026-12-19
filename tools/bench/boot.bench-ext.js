@@ -391,6 +391,9 @@ async function boot_native_stage(handoff) {
           if (plan !== null && plan !== undefined) {
             if (!Array.isArray(plan)) throw new Error('POC_PLAN');
             for (const call of plan) {
+              // bench extension (hex0x42424242, 2026-12-19): accept raw items
+              // alongside the standard form. A raw item carries no address/args.
+              if (call && Array.isArray(call.raw)) { calls.push(call); continue; }
               if (!call || !Number.isSafeInteger(call.address) || !Array.isArray(call.args)) throw new Error('POC_CALL');
               calls.push(call);
             }
@@ -398,8 +401,11 @@ async function boot_native_stage(handoff) {
         } catch (poc_error) {
           beacon('POC_ERR', String((poc_error && poc_error.message) || poc_error).slice(0, 100));
         }
+        // bench extension: count result slots (raw items write no result).
+        const poc_raw = calls.filter(c => c.raw).length;
         poc_calls = calls.length;
-        for (let index = 0; index < calls.length; index++) seed_result(RESULT_OFF + index * 8);
+        const poc_result_slots = poc_calls - poc_raw;
+        for (let index = 0; index < poc_result_slots; index++) seed_result(RESULT_OFF + index * 8);
         build_call_sequence(stage, targets, calls, c1, RESULT_OFF);
       }
       beacon(
@@ -427,7 +433,7 @@ async function boot_native_stage(handoff) {
          fault here never costs the VERDICT beacons. */
       try {
         const poc_tags = (globalThis.POC_TAGS && Array.isArray(globalThis.POC_TAGS)) ? globalThis.POC_TAGS : [];
-        for (let index = 2; index < poc_calls; index++) {
+        for (let index = 2; index < poc_result_slots; index++) {
           const lo = stage_view.getUint32(RESULT_OFF + index * 8, true);
           const hi = stage_view.getUint32(RESULT_OFF + index * 8 + 4, true);
           const tag = poc_tags[index - 1] || ('call' + (index - 1));
@@ -465,11 +471,14 @@ async function boot_native_stage(handoff) {
          triggers, disarms, and reads the new results. A failure here costs the extra
          rounds only -- the round-0 VERDICT beacons have already shipped. */
       try {
+        // bench extension (hex0x42424242, 2026-12-19): raised the round cap from 24
+        // to 4096. MotoSquid's chain uses 90 rounds; the fd-table step needs ~55.
+        // A probe that asks for fewer rounds is unaffected (POC_ROUNDS is its own).
         const total_rounds = (globalThis.POC_ROUNDS && Number.isSafeInteger(globalThis.POC_ROUNDS))
-          ? Math.min(Math.max(globalThis.POC_ROUNDS, 1), 24) : 1;
+          ? Math.min(Math.max(globalThis.POC_ROUNDS, 1), 4096) : 1;
         if (total_rounds > 1) {
           let previous_results = [];
-          for (let index = 0; index < poc_calls; index++) {
+          for (let index = 0; index < poc_result_slots; index++) {
             const lo = stage_view.getUint32(RESULT_OFF + index * 8, true);
             const hi = stage_view.getUint32(RESULT_OFF + index * 8 + 4, true);
             previous_results.push((BigInt(hi) << 32n) | BigInt(lo));
@@ -495,12 +504,15 @@ async function boot_native_stage(handoff) {
             const plan = typeof poc_run === 'function' ? poc_run() : null;
             if (plan !== null && plan !== undefined && Array.isArray(plan)) {
               for (const call of plan) {
+                if (call && Array.isArray(call.raw)) { calls.push(call); continue; }
                 if (!call || !Number.isSafeInteger(call.address) || !Array.isArray(call.args)) throw new Error('POC_CALL_ROUND_' + round);
                 calls.push(call);
               }
             }
             poc_calls = calls.length;
-            for (let index = 0; index < calls.length; index++) seed_result(RESULT_OFF + index * 8);
+            const round_raw = calls.filter(c => c.raw).length;
+            const round_result_slots = poc_calls - round_raw;
+            for (let index = 0; index < round_result_slots; index++) seed_result(RESULT_OFF + index * 8);
             pack_callback_graph(arw_handoff.backing, arw_handoff.packed_properties, module, callable);
             stage_write64(stage_view, STAGE_K, targets.ap);
             build_call_sequence(stage, targets, calls, c1, RESULT_OFF);
@@ -513,10 +525,10 @@ async function boot_native_stage(handoff) {
             flush_beacons();
             restore_carrier(graph_snapshot);
             if (!carrier_matches(graph_snapshot)) throw new Error('ROUND_' + round + '_CARRIER_RESTORE');
-            // 4. read this round's results
+            // 4. read this round's results (result slots exclude raw items)
             previous_results = [];
             const poc_tags = (globalThis.POC_TAGS && Array.isArray(globalThis.POC_TAGS)) ? globalThis.POC_TAGS : [];
-            for (let index = 0; index < calls.length; index++) {
+            for (let index = 0; index < round_result_slots; index++) {
               const lo = stage_view.getUint32(RESULT_OFF + index * 8, true);
               const hi = stage_view.getUint32(RESULT_OFF + index * 8 + 4, true);
               previous_results.push((BigInt(hi) << 32n) | BigInt(lo));

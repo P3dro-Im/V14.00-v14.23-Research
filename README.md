@@ -90,10 +90,10 @@ A fuller explanation of the workflow and conventions is in [`CLAUDE.md`](CLAUDE.
 
 ## Research progress
 
+**14.00 kernel R/W demonstration milestone: 100% complete.** See [retail 14.00 evidence](findings/RETAIL_14_00_KERNEL_RW_2026-12-18.md). The meter below scores the separate 14.10 research rubric and is not an overall 14.00–14.23 completion percentage.
+
 <!-- RESEARCH_PROGRESS:START -->
 ## Research progress
-
-**14.00 kernel R/W demonstration milestone: 100% complete.** See [retail 14.00 evidence](findings/RETAIL_14_00_KERNEL_RW_2026-12-18.md). The meter below scores the separate 14.10 research rubric and is not an overall 14.00–14.23 completion percentage.
 
 [![14.10 evidence-weighted milestone estimate: 90/100](findings/images/research_progress.svg)](findings/PROGRESS_AUDIT.md)
 

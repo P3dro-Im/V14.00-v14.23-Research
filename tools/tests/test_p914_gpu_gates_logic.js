@@ -28,6 +28,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const semantic = require('./semantic_lint');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const GALB = process.env.GALBERIK_DIR || path.resolve(__dirname, '..', '..', '..', 'galberik-userland', 'document', 'en', 'ps5', 'src');
@@ -135,6 +136,7 @@ function runScenario(mode) {
   const stage_view = new DataView(stage_buf);
   const state = { view: stage_view };
   const kernel = makeKernel(mode, state);
+  const lint = semantic.makeLint({ targets: T, mem: semantic.stageMem(stage_view, BACKING) });
   const beacons = [];
   const native_context = { stage: { backing: BACKING }, targets: T };
   const gt = {};
@@ -157,17 +159,19 @@ function runScenario(mode) {
       if (round > 0) { api.gt.POC_ROUND = round; api.gt.POC_PREV = prev; }
       const plan = api.run() || [];
       rounds.push({ round, plan, completed: false });
+      lint.round(round);
       const calls = [{ rax: SYSCALL.getpid, address: T.syscall_wrapper, args: [] }].concat(plan);
       const results = [];
-      for (const c of calls) results.push(BigInt.asUintN(64, kernel.sys(BigInt(c.address), c.rax === undefined ? 0 : c.rax, c.args)));
+      for (const c of calls) results.push(BigInt.asUintN(64, lint.sys(kernel, BigInt(c.address), c.rax === undefined ? 0 : c.rax, c.args)));
       rounds[rounds.length - 1].completed = true;
       prev = results;
       if (api.done() === true) break;
     }
   } catch (e) { died = String(e.message || e); }
+  lint.finish(beacons);
   const find = p => beacons.find(b => p.test(b)) || null;
   const ops = beacons.filter(b => /^GG_CALL /.test(b)).map(b => /op=([a-z_]+)/.exec(b)[1]);
-  return { beacons, rounds, kernel, died, find, api, ops,
+  return { beacons, rounds, kernel, died, lint, find, api, ops,
     setup: find(/^GG_SETUP /), write: find(/^GG_WRITE /), sum: find(/^GG_SUM /),
     lastCall: ops.length ? ops[ops.length - 1] : null };
 }
@@ -176,6 +180,8 @@ const results = [];
 const check = (tag, ok, detail) => { results.push(!!ok); console.log((ok ? 'PASS' : 'FAIL') + ': ' + tag + (detail !== undefined && detail !== '' ? '  [' + detail + ']' : '')); };
 const onlyKnownAddresses = s => !s.rounds.some(r => r.plan.some(c => c.address !== undefined && BigInt(c.address) !== T.syscall_wrapper && BigInt(c.address) !== T.errno_fn && BigInt(c.address) !== T.store_rax));
 
+/* semantic lint (tools/tests/semantic_lint.js): the rules this probe is known to break, by scenario */
+const LINT_EXPECT = (mode, s) => [];
 const ALL = ['all_open', 'gc_refused', 'dev_bit_refused', 'shm_refused', 'ftr_refused', 'priv_bit_refused', 'priv_kills', 'lock_refused', 'prot_refused', 'scratch_refused', 'paint_fizzles'];
 
 /* structural: every scenario */
@@ -184,6 +190,7 @@ for (const mode of ALL) {
   const tag = '[' + mode + '] ';
   check(tag + 'no ABI-VIOLATION or MODEL-VIOLATION left the payload', !/(ABI|MODEL)-VIOLATION|UNEXPECTED-/.test(s.died || ''), s.died || '');
   check(tag + 'only syscall_wrapper, errno_fn and store_rax are ever called', onlyKnownAddresses(s));
+  semantic.expectRules(check, tag, s.lint, LINT_EXPECT(mode, s));
   if (mode !== 'priv_kills') check(tag + 'exactly one GG_SUM', s.beacons.filter(b => /^GG_SUM /.test(b)).length === 1, 'sums=' + s.beacons.filter(b => /^GG_SUM /.test(b)).length);
   /* the probe never reads or writes the GPU-mapped range: no store_rax may target DEVMAP or PRIV */
   const stores = s.rounds.flatMap(r => r.plan.filter(c => BigInt(c.address) === T.store_rax).map(c => Number(c.args[0])));

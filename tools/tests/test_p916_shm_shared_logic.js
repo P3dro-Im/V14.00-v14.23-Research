@@ -20,6 +20,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const semantic = require('./semantic_lint');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const GALB = process.env.GALBERIK_DIR || path.resolve(__dirname, '..', '..', '..', 'galberik-userland', 'document', 'en', 'ps5', 'src');
@@ -112,6 +113,7 @@ function runScenario(mode) {
   if (mode === 'mmio') for (let i = 0; i < 0x4000; i += 8) stage_view.setBigUint64(Number(SHRD) - BACKING + i, 0xffffffffffffffffn, true);
   const state = { view: stage_view };
   const kernel = makeKernel(mode, state);
+  const lint = semantic.makeLint({ targets: T, mem: semantic.stageMem(stage_view, BACKING) });
   const beacons = [];
   const native_context = { stage: { backing: BACKING }, targets: T };
   const gt = {};
@@ -134,17 +136,19 @@ function runScenario(mode) {
       if (round > 0) { api.gt.POC_ROUND = round; api.gt.POC_PREV = prev; }
       const plan = api.run() || [];
       rounds.push({ round, plan, completed: false });
+      lint.round(round);
       const calls = [{ rax: SYSCALL.getpid, address: T.syscall_wrapper, args: [] }].concat(plan);
       const results = [];
-      for (const c of calls) results.push(BigInt.asUintN(64, kernel.sys(BigInt(c.address), c.rax === undefined ? 0 : c.rax, c.args)));
+      for (const c of calls) results.push(BigInt.asUintN(64, lint.sys(kernel, BigInt(c.address), c.rax === undefined ? 0 : c.rax, c.args)));
       rounds[rounds.length - 1].completed = true;
       prev = results;
       if (api.done() === true) break;
     }
   } catch (e) { died = String(e.message || e).replace(/\n/g, ' '); }
+  lint.finish(beacons);
   const find = p => beacons.find(b => p.test(b)) || null;
   const ops = beacons.filter(b => /^SH_CALL /.test(b)).map(b => /op=([a-z_]+)/.exec(b)[1]);
-  return { beacons, rounds, kernel, died, find, api, ops,
+  return { beacons, rounds, kernel, died, lint, find, api, ops,
     setup: find(/^SH_SETUP /), sum: find(/^SH_SUM /), r6: find(/^SH_R6 /),
     lastCall: ops.length ? ops[ops.length - 1] : null };
 }
@@ -154,6 +158,10 @@ const check = (tag, ok, detail) => { results.push(!!ok); console.log((ok ? 'PASS
 const onlyKnownAddresses = s => !s.rounds.some(r => r.plan.some(c => c.address !== undefined && BigInt(c.address) !== T.syscall_wrapper && BigInt(c.address) !== T.errno_fn && BigInt(c.address) !== T.store_rax));
 const dies = s => (s.died || '').slice(0, 90);
 
+/* semantic lint (tools/tests/semantic_lint.js): the rules this probe is known to break, by scenario */
+// p916 is WITHDRAWN (SESSION_2026-12-14 2o, 5.2): S is mapped 0x11 (no PROT_WRITE) and stored into.
+const LINT_STORE = ['real', 'mmio', 'zero_page', 'touch_kills'];
+const LINT_EXPECT = (mode, s) => LINT_STORE.includes(mode) ? ['store-needs-write'] : [];
 const ALL = ['real', 'mmio', 'zero_page', 'touch_kills', 'gc_refused', 'shm_refused', 'ftr_refused', 'shared_refused', 'lock_refused', 'scratch_refused', 'paint_fizzles'];
 
 /* structural: every scenario */
@@ -162,6 +170,7 @@ for (const mode of ALL) {
   const tag = '[' + mode + '] ';
   check(tag + 'no ABI-VIOLATION or MODEL-VIOLATION left the payload', !/(ABI|MODEL)-VIOLATION|UNEXPECTED-/.test(s.died || ''), dies(s));
   check(tag + 'only syscall_wrapper, errno_fn and store_rax are ever called', onlyKnownAddresses(s));
+  semantic.expectRules(check, tag, s.lint, LINT_EXPECT(mode, s));
   if (mode !== 'touch_kills') check(tag + 'exactly one SH_SUM', s.beacons.filter(b => /^SH_SUM /.test(b)).length === 1, 'sums=' + s.beacons.filter(b => /^SH_SUM /.test(b)).length);
   check(tag + 'at most ONE touch of S', s.kernel.touches <= 1, 'touches=' + s.kernel.touches);
   /* the only stores outside the scratch page are the single touch at S+0x1000 */
@@ -221,6 +230,17 @@ for (const [mode, verdict, order] of stops) {
   check('[touch_kills] SH_CALL op=touch carries the MAP_SHARED warning and is the LAST call record', s.lastCall === 'touch' && s.beacons.some(b => /^SH_CALL op=touch/.test(b) && /warn=first_touch_of_gpu_page_MAP_SHARED/.test(b)), s.lastCall || 'none');
   check('[touch_kills] every gate before it reported, and no SH_SUM is fabricated', !!s.find(/^SH_R5 mlock=0/) && !s.sum, 'sum=' + !!s.sum);
   check('[touch_kills] the kill round never completed', s.rounds.length === 8 && s.rounds[7].completed === false, 'plans=' + s.rounds.length);
+}
+
+/* the semantic lint on the plan that ran 22 times (2o): the negative test of rule store-needs-write.
+   Every check above passed for this plan; this is the one it could not see. */
+{
+  const s = runScenario('real');
+  const st = s.lint.violations.filter(v => v.rule === 'store-needs-write');
+  check('[lint] store-needs-write: the touch of round 7 into S+0x1000 is flagged, S mapped MAP_SHARED prot 0x11 (2o, 5.2)',
+    st.length === 1 && st[0].round === 7 && st[0].detail.includes('0x4343434343434343') && st[0].detail.includes('0x' + (SHRD + 0x1000n).toString(16)) && st[0].detail.includes('prot 0x11'),
+    st.map(v => 'r' + v.round + ' ' + v.detail).join(' / ') || 'not flagged');
+  check('[lint] the path stores into the scratch page (prot 3) are not flagged', s.lint.stores > 1 && st.length === 1, 'stores=' + s.lint.stores);
 }
 
 const failed = results.filter(x => !x).length;

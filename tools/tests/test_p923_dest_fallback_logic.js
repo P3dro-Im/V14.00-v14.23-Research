@@ -26,6 +26,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const semantic = require('./semantic_lint');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const GALB = process.env.GALBERIK_DIR || path.resolve(__dirname, '..', '..', '..', 'galberik-userland', 'document', 'en', 'ps5', 'src');
@@ -193,6 +194,7 @@ function runScenario(mode) {
   const stage_view = new DataView(stage_buf);
   const state = { view: stage_view };
   const kernel = makeKernel(mode, state);
+  const lint = semantic.makeLint({ targets: T, mem: semantic.stageMem(stage_view, BACKING) });
   const beacons = [];
   const native_context = { stage: { backing: BACKING }, targets: T };
   const gt = {};
@@ -229,17 +231,19 @@ function runScenario(mode) {
       if (round > 0) { api.gt.POC_ROUND = round; api.gt.POC_PREV = prev; }
       const plan = api.run() || [];
       rounds.push({ round, plan, completed: false });
+      lint.round(round);
       const calls = [{ rax: SYSCALL.getpid, address: T.syscall_wrapper, args: [] }].concat(plan);
       const results = [];
-      for (const c of calls) results.push(BigInt.asUintN(64, kernel.sys(BigInt(c.address), c.rax === undefined ? 0 : c.rax, c.args)));
+      for (const c of calls) results.push(BigInt.asUintN(64, lint.sys(kernel, BigInt(c.address), c.rax === undefined ? 0 : c.rax, c.args)));
       rounds[rounds.length - 1].completed = true;
       prev = results;
       if (api.done() === true) break;
     }
   } catch (e) { died = String(e.message || e).replace(/\n/g, ' '); }
+  lint.finish(beacons);
   const find = p => beacons.find(b => p.test(b)) || null;
   const ops = beacons.filter(b => /^GV3_CALL /.test(b)).map(b => /op=([a-zA-Z_]+)/.exec(b)[1]);
-  return { beacons, rounds, kernel, died, find, api, ops, readsOfP, dReads,
+  return { beacons, rounds, kernel, died, lint, find, api, ops, readsOfP, dReads,
     setup: find(/^GV3_SETUP /), sum: find(/^GV3_SUM /), r9: find(/^GV3_R9 /), r10: find(/^GV3_R10 /), r11: find(/^GV3_R11 /),
     pkt: find(/^GV3_WRITE which=packet/),
     lastCall: ops.length ? ops[ops.length - 1] : null, lastBeacon: beacons.length ? beacons[beacons.length - 1] : null };
@@ -252,9 +256,11 @@ const dies = s => (s.died || '').slice(0, 90);
 const RAX_NAMED = new Set([20, 477, 5, 482, 480, 54, 240, 74]);   // getpid, mmap, open, shm_open, ftruncate, ioctl, nanosleep, mprotect
 const raxValues = s => [...new Set(s.rounds.flatMap(r => r.plan.filter(c => c.address !== undefined && BigInt(c.address) === T.syscall_wrapper).map(c => Number(BigInt.asUintN(64, BigInt(c.rax))))))];   // the rax of the items that ARE syscalls: a store_rax item carries its VALUE in rax
 
-function pm4Count(h) { return Number((BigInt.asUintN(32, BigInt(h)) >> 16n) & 0x3fffn); }
+const pm4Count = semantic.pm4Count;     // one decoder for the dry-runs and the lint (tools/tests/semantic_lint.js)
 const HDR_WANT = 0xc0055002, CTRL_WANT = 0x8c00c000, HDR_OLD = 0xdec05005;
 
+/* semantic lint (tools/tests/semantic_lint.js): the rules this probe is known to break, by scenario */
+const LINT_EXPECT = (mode, s) => [];
 const ALL = ['sees', 'late_copy', 'elsewhere', 'writes_back', 'nothing', 'refused', 'scan_fails', 'submit_kills', 'p_not_populated', 'w_fizzle', 'dest_refused', 'priv_refused', 'shared_refused', 'packet_fizzle', 'ts_fizzle', 'ctrl_fizzle', 'dest_0x33_refused', 'dest_fallback_copies', 'dest_0x11_refused', 'dest_mprot_0x13_refused', 'dest_mprot_0x33_refused', 'gc_refused', 'shm_refused', 'ftr_refused', 'scratch_refused', 'paint_fizzles'];
 
 /* structural: every scenario */
@@ -263,6 +269,7 @@ for (const mode of ALL) {
   const tag = '[' + mode + '] ';
   check(tag + 'no ABI-VIOLATION or MODEL-VIOLATION left the payload', !/(ABI|MODEL)-VIOLATION|UNEXPECTED-/.test(s.died || ''), dies(s));
   check(tag + 'only syscall_wrapper, errno_fn and store_rax are ever called', onlyKnownAddresses(s));
+  semantic.expectRules(check, tag, s.lint, LINT_EXPECT(mode, s));
   check(tag + 'every rax the probe emits is a NAMED syscall number, or a store value (never undefined: a missing constant is the defect of the first attempt)', raxValues(s).every(v => RAX_NAMED.has(v)), raxValues(s).map(v => String(v)).join(','));
   if (mode !== 'submit_kills') check(tag + 'exactly one GV3_SUM', s.beacons.filter(b => /^GV3_SUM /.test(b)).length === 1, 'sums=' + s.beacons.filter(b => /^GV3_SUM /.test(b)).length);
   const pStores = s.rounds.flatMap(r => r.plan.filter(c => BigInt(c.address) === T.store_rax && Number(c.args[0]) >= Number(PRIV) && Number(c.args[0]) < Number(PRIV) + 0x4000));
@@ -276,7 +283,7 @@ for (const mode of ALL) {
 {
   const s = runScenario('sees');
   check('the p920 header 0xdec05005 decodes to count 7872 (the malformed packet of 2s)', pm4Count(HDR_OLD) === 7872, 'count=' + pm4Count(HDR_OLD));
-  check('the p922 header 0xc0055002 decodes to count 5 for a 6-dword packet', pm4Count(HDR_WANT) === 5, 'count=' + pm4Count(HDR_WANT));
+  check('the p922 header 0xc0055002 decodes to count 5: 6 dwords after the header, a 7-dword packet = the descriptor\'s 7 (gpu.lua: count - 1, 125i:718)', pm4Count(HDR_WANT) === 5, 'count=' + pm4Count(HDR_WANT));
   const r9 = s.rounds[13] && s.rounds[13].plan.filter(c => BigInt(c.address) === T.store_rax);   // the paint round
   const pktStores = r9.filter(c => Number(c.args[0]) >= Number(CMD) && Number(c.args[0]) < Number(CMD) + 0x20).map(c => BigInt.asUintN(64, c.rax));   // the 4 packet qwords live at C+0
   check('the payload stores {0xc0055002, 0x8c00c000} as the first qword of the packet', pktStores.length === 4 && pktStores[0] === 0x8c00c000c0055002n, pktStores.map(x => '0x' + x.toString(16)).join(','));

@@ -29,6 +29,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const semantic = require('./semantic_lint');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const GALB = process.env.GALBERIK_DIR || path.resolve(__dirname, '..', '..', '..', 'galberik-userland', 'document', 'en', 'ps5', 'src');
@@ -152,6 +153,7 @@ function runScenario(mode) {
   if (mode === 'mmio') for (let i = 0; i < 0x4000; i += 8) stage_view.setBigUint64(Number(PRIV) - BACKING + i, 0xffffffffffffffffn, true);
   const state = { view: stage_view };
   const kernel = makeKernel(mode, state);
+  const lint = semantic.makeLint({ targets: T, mem: semantic.stageMem(stage_view, BACKING) });
   const beacons = [];
   const native_context = { stage: { backing: BACKING }, targets: T };
   const gt = {};
@@ -174,17 +176,19 @@ function runScenario(mode) {
       if (round > 0) { api.gt.POC_ROUND = round; api.gt.POC_PREV = prev; }
       const plan = api.run() || [];
       rounds.push({ round, plan, completed: false });
+      lint.round(round);
       const calls = [{ rax: SYSCALL.getpid, address: T.syscall_wrapper, args: [] }].concat(plan);
       const results = [];
-      for (const c of calls) results.push(BigInt.asUintN(64, kernel.sys(BigInt(c.address), c.rax === undefined ? 0 : c.rax, c.args)));
+      for (const c of calls) results.push(BigInt.asUintN(64, lint.sys(kernel, BigInt(c.address), c.rax === undefined ? 0 : c.rax, c.args)));
       rounds[rounds.length - 1].completed = true;
       prev = results;
       if (api.done() === true) break;
     }
   } catch (e) { died = String(e.message || e).replace(/\n/g, ' '); }
+  lint.finish(beacons);
   const find = p => beacons.find(b => p.test(b)) || null;
   const ops = beacons.filter(b => /^GS_CALL /.test(b)).map(b => /op=([a-z_]+)/.exec(b)[1]);
-  return { beacons, rounds, kernel, died, find, api, ops, state,
+  return { beacons, rounds, kernel, died, lint, find, api, ops, state,
     setup: find(/^GS_SETUP /), sum: find(/^GS_SUM /), r6: find(/^GS_R6 /),
     lastCall: ops.length ? ops[ops.length - 1] : null };
 }
@@ -194,6 +198,13 @@ const check = (tag, ok, detail) => { results.push(!!ok); console.log((ok ? 'PASS
 const onlyKnownAddresses = s => !s.rounds.some(r => r.plan.some(c => c.address !== undefined && BigInt(c.address) !== T.syscall_wrapper && BigInt(c.address) !== T.errno_fn && BigInt(c.address) !== T.store_rax));
 const dies = s => (s.died || '').slice(0, 90);
 
+/* semantic lint (tools/tests/semantic_lint.js): the rules this probe is known to break, by scenario */
+// p915 is WITHDRAWN (SESSION_2026-12-14 2n, 5.2): it maps P 0x11 (no PROT_WRITE) and stores into it.
+// Its submit packet is the p919 one (header 0xdec05005, count 7872 in 7 dwords: 6.1); the bench never
+// reached it (2n: GS_CALL ioctl_submit 0 of 31). The lint must name both, in every scenario that gets there.
+const LINT_STORE = ['works', 'no_copy', 'refused', 'mmio', 'zero_page', 'submit_kills', 'dest_refused', 'packet_fizzle'];
+const LINT_SUBMIT = ['works', 'no_copy', 'refused', 'submit_kills'];
+const LINT_EXPECT = (mode, s) => [].concat(LINT_STORE.includes(mode) ? ['store-needs-write'] : [], LINT_SUBMIT.includes(mode) ? ['pm4-count'] : []);
 const ALL = ['works', 'no_copy', 'refused', 'mmio', 'zero_page', 'submit_kills', 'priv_kills', 'gc_refused', 'shm_refused', 'ftr_refused', 'priv_refused', 'lock_refused', 'dest_refused', 'packet_fizzle', 'scratch_refused', 'paint_fizzles'];
 
 /* structural: every scenario */
@@ -202,6 +213,7 @@ for (const mode of ALL) {
   const tag = '[' + mode + '] ';
   check(tag + 'no ABI-VIOLATION or MODEL-VIOLATION left the payload', !/(ABI|MODEL)-VIOLATION|UNEXPECTED-/.test(s.died || ''), dies(s));
   check(tag + 'only syscall_wrapper, errno_fn and store_rax are ever called', onlyKnownAddresses(s));
+  semantic.expectRules(check, tag, s.lint, LINT_EXPECT(mode, s));
   if (mode !== 'submit_kills' && mode !== 'priv_kills') check(tag + 'exactly one GS_SUM', s.beacons.filter(b => /^GS_SUM /.test(b)).length === 1, 'sums=' + s.beacons.filter(b => /^GS_SUM /.test(b)).length);
 }
 
@@ -273,6 +285,21 @@ for (const [mode, verdict, order] of stops) {
   const s = runScenario('priv_kills');
   check('[priv_kills] GS_CALL mmap_priv carries the 1479e warning and is the LAST call record', s.lastCall === 'mmap_priv' && s.beacons.some(b => /^GS_CALL op=mmap_priv/.test(b) && /warn=prot_0x10_on_shm/.test(b)) && !s.sum, s.lastCall || 'none');
   check('[priv_kills] the sentinel is never stored', !s.ops.includes('sentinel') && s.kernel.ioctls === 0, s.ops.join(','));
+}
+
+/* the semantic lint on the plan that ran 31 times (2n): the negative tests of rules store-needs-write
+   and pm4-count. Every check above passed for this plan; these are the two it could not see. */
+{
+  const s = runScenario('works');
+  const st = s.lint.violations.filter(v => v.rule === 'store-needs-write');
+  check('[lint] store-needs-write: the sentinel store of round 7 into P+0x1000 is flagged, P mapped prot 0x11 (2n, 5.2)',
+    st.length === 1 && st[0].round === 7 && st[0].detail.includes('0x4141414141414141') && st[0].detail.includes('0x' + (PRIV + 0x1000n).toString(16)) && st[0].detail.includes('prot 0x11'),
+    st.map(v => 'r' + v.round + ' ' + v.detail).join(' / ') || 'not flagged');
+  const pm = s.lint.violations.filter(v => v.rule === 'pm4-count');
+  check('[lint] pm4-count: the submit of round 10 is flagged, header 0xdec05005 count 7872 in a 7-dword buffer (6.1)',
+    pm.length === 1 && pm[0].round === 10 && pm[0].detail.includes('0xdec05005') && pm[0].detail.includes('count 7872') && pm[0].detail.includes('holds 6'),
+    pm.map(v => 'r' + v.round + ' ' + v.detail).join(' / ') || 'not flagged');
+  check('[lint] the scratch-page stores (prot 3) and the destination stores are not flagged', s.lint.stores > 1 && st.length === 1, 'stores=' + s.lint.stores);
 }
 
 const failed = results.filter(x => !x).length;

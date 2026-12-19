@@ -3,9 +3,9 @@
 // WHY: p919 and p920 (sections 2r, 2s; 17/17 and 11/11) measured that ioctl(gcfd, 0xC0108102,
 // {0, 1, ibd}) answers 0 on 14.10 and copies nothing. Section 2s read that as "accepted and
 // inert" and section 4 as "no ring to queue on". Both readings assumed the packet was valid.
-// It was not. Decoded as a PM4 type-3 header (bits 29..16 = count of dwords that follow):
+// It was not. Decoded as a PM4 type-3 header (bits 29..16 = dwords that follow, minus 1):
 //     ours        0xdec05005   count = 7872   for a packet of 8 dwords
-//     MotoSquid   0xc0055002   count = 5      for a packet of 6 dwords   (probe722 L153-163)
+//     MotoSquid   0xc0055002   count = 5      for a packet of 7 dwords   (probe722 L153-163)
 // and the control dword was 0 where his is 0x8c00c000. p919 flagged both as a CAVEAT (lines
 // 30-34: "the gist does not print the combined header; the count's place is an inference") and
 // the caveat did not reach the verdict. A command processor handed count 7872 and 8 dwords
@@ -55,7 +55,7 @@ function gu_run() {
     K.SENT = 0x5a5a5a5a5a5a5a5an;
     K.DFILL = 0xbdbdbdbdbdbdbdbdn;
     K.HDR = 0xc0055002n;
-      K.HDR  = 0xc0055002n;        // pm4 type3, opcode 0x50, count 5: hdr, ctrl, src(2), dst(2), len = 6 dwords
+      K.HDR  = 0xc0055002n;        // pm4 type3, opcode 0x50, count 5: hdr, ctrl, src(2), dst(2), len = 7 dwords
       K.CTRL = 0x8c00c000n;        // the dma control dword (MotoSquid probe722 L153-163). p919/p920 sent 0xdec05005 and 0: count 7872 for 8 dwords
   }
   const K = globalThis.GU;

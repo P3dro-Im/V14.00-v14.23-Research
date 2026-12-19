@@ -25,6 +25,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const semantic = require('./semantic_lint');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const GALB = process.env.GALBERIK_DIR || path.resolve(__dirname, '..', '..', '..', 'galberik-userland', 'document', 'en', 'ps5', 'src');
@@ -88,12 +89,15 @@ function makeKernel(mode, state) {
   };
 }
 
-function runScenario(mode) {
+function runScenario(mode, opts) {
   const stage_buf = new ArrayBuffer(STAGE_SIZE);
   const stage_view = new DataView(stage_buf);
   const state = { view: stage_view, uid: 1n, sandbox: 1n };
   if (mode === 'stale') stage_view.setUint32(ERRNO_OFF, 5, true);     // a stale errno from before
   const kernel = makeKernel(mode, state);
+  // opts.lint: run the calls through tools/tests/semantic_lint.js (used by the last block only; it marks
+  // the errno slot stale after a success, which the checks above, written before the rule, do not expect)
+  const lint = (opts && opts.lint) ? semantic.makeLint({ targets: T, mem: semantic.stageMem(stage_view, BACKING) }) : null;
   const beacons = [];
   const native_context = { stage: { backing: BACKING }, targets: T };
   const gt = {};
@@ -119,17 +123,19 @@ function runScenario(mode) {
       if (round > 0) { api.gt.POC_ROUND = round; api.gt.POC_PREV = prev; }
       const plan = api.run() || [];
       rounds.push({ round, plan, completed: false });
+      if (lint) lint.round(round);
       const calls = [{ rax: SYSCALL.getpid, address: T.syscall_wrapper, args: [] }].concat(plan);
       const results = [];
       // bench-ext stores rax of every call: results[i+1] is the return of plan[i]
-      for (const c of calls) results.push(BigInt.asUintN(64, kernel.sys(BigInt(c.address), c.rax, c.args)));
+      for (const c of calls) results.push(BigInt.asUintN(64, lint ? lint.sys(kernel, BigInt(c.address), c.rax, c.args) : kernel.sys(BigInt(c.address), c.rax, c.args)));
       rounds[rounds.length - 1].completed = true;
       prev = results;
       if (api.done() === true) break;
     }
   } catch (e) { died = String(e.message || e); }
+  if (lint) lint.finish(beacons);
   const find = p => beacons.find(b => p.test(b)) || null;
-  return { beacons, rounds, kernel, died, find, api,
+  return { beacons, rounds, kernel, died, find, api, lint,
     kq: find(/^K15E_KQ /), call: find(/^K15E_CALL /),
     add: find(/^K15E_ADD /), sum: find(/^K15E_SUM /) };
 }
@@ -163,6 +169,8 @@ for (const [mode, errno, name] of [['einval', 22, 'EINVAL_handler_rejected_shape
   check(tag + 'control close(-1) = -1 with errno 9, ctl_ok=1', !!s.sum && /ctl_close_m1=-1\b/.test(s.sum) && /errno_ctl=9\b/.test(s.sum) && /ctl_ok=1/.test(s.sum), s.sum || 'none');
   check(tag + 'meaning = ' + name, !!s.sum && new RegExp('meaning=' + name + '\\b').test(s.sum), s.sum || 'none');
   check(tag + 'ends after round 5 (6 plans)', s.rounds.length === 6, 'plans=' + s.rounds.length);
+  // This check passes because the model writes 22 on a SUCCESS (rax 8), which no kernel does: the reading
+  // is withdrawn by SESSION_2026-12-14 2f. The semantic lint block at the end is the check of meaning.
   check(tag + 'third reading: kqueueex raw rax 8 with errno 22, the same call the presence table records as 22', !!s.sum && /kqx=8\b/.test(s.sum) && /errno_kqx=22\b/.test(s.sum), s.sum || 'none');
   const id = s.find(/^K15E_ID /);
   check(tag + 'identity round: pid, uid and is_in_sandbox read in one beacon', !!id && /pid=123\b/.test(id) && /uid=1\b/.test(id) && /is_in_sandbox=1\b/.test(id), id || 'none');
@@ -205,6 +213,21 @@ for (const [mode, errno, name] of [['einval', 22, 'EINVAL_handler_rejected_shape
 {
   const s = runScenario('kq_refused');
   check('[kq_refused] no kevent and no __error call; reported', s.died === null && s.kernel.kevents === 0 && s.kernel.error_calls === 0 && !!s.sum && /meaning=kqueue_refused/.test(s.sum), (s.died || 'alive') + ' kevents=' + s.kernel.kevents + ' err=' + s.kernel.error_calls);
+}
+
+/* semantic lint, rule errno-after-minus1: the mistake of SESSION_2026-12-14 2f and 3, reproduced by the
+   real payload. kqueueex(0,0,0,0) returns 8, not -1, and the payload reports the errno slot anyway as
+   errno_kqx. On the bench the slot still held the EBADF of the close(-1) control. With the lint attached
+   the slot after that success reads STALE_ERRNO, and the beacon that prints it is the violation. */
+for (const mode of ['einval', 'eperm', 'enosys']) {
+  const s = runScenario(mode, { lint: true });
+  const tag = '[lint ' + mode + '] ';
+  semantic.expectRules(check, tag, s.lint, ['errno-after-minus1']);
+  const ev = s.lint.violations.filter(v => v.rule === 'errno-after-minus1');
+  check(tag + 'the one field flagged is errno_kqx in K15E_SUM, after syscall 141 returned 8', ev.length === 1 && ev[0].detail.includes('K15E_SUM') && ev[0].detail.includes('"errno_kqx=') && ev[0].detail.includes('syscall 141 returned 8'),
+    ev.map(v => v.detail).join(' / ') || 'not flagged');
+  check(tag + 'the add and the close(-1) control returned -1: errno_add and errno_ctl are reported and not flagged', !!s.sum && /add=-1\b/.test(s.sum) && /ctl_close_m1=-1\b/.test(s.sum) && /errno_ctl=9\b/.test(s.sum) && s.lint.stale.length === 1 && s.lint.stale[0].rax === 141,
+    (s.sum || 'none') + ' stale=' + JSON.stringify(s.lint.stale));
 }
 
 const failed = results.filter(x => !x).length;

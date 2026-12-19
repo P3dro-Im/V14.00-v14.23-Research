@@ -278,6 +278,20 @@ async function boot_native_stage(handoff) {
   stage_added = false;
   graph_snapshot = null;
 
+  /* bench extension: one beacon per boot that names the firmware from the browser itself, sent before
+     the payload is fetched so a run whose payload fails to load still records it. Until 2026-12-19 a
+     capture's firmware was inferred from which offsets file the page fetched. fw is the
+     "PlayStation 5/NN.NN" token of the user agent; fw_offsets is the version this page loaded its
+     offsets for (FW_VERSION, core.js). The two are expected equal; a capture that shows them
+     different is not a 14.10 capture whatever its file name says. */
+  try {
+    const ua = String((typeof navigator !== 'undefined' && navigator.userAgent) || 'none');
+    const fw = (/PlayStation\s+5[/ ](\d+\.\d+)/.exec(ua) || [])[1] || 'na';
+    const fw_offsets = typeof FW_VERSION !== 'undefined' && FW_VERSION ? FW_VERSION : 'na';
+    beacon('BOOT_UA', 'fw=' + fw + '|fw_offsets=' + fw_offsets + '|ua=' + ua.replace(/[|\r\n]/g, ' ').slice(0, 200) + '|done=1');
+    flush_beacons();
+  } catch (ua_error) {}
+
   try {
     await load_script(`src/poc/payload.js?v=${Date.now()}`);
 

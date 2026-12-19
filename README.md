@@ -9,7 +9,7 @@ WebKit userland exploitation, kernel attack-surface analysis, and a reproducible
 [![Firmware](https://img.shields.io/badge/firmware-14.00--14.23-00439C)](findings/state/STATE.md)
 [![Milestone](https://img.shields.io/badge/milestone-~90%25-brightgreen)](findings/PROGRESS_AUDIT.md)
 [![Code exec](https://img.shields.io/badge/code%20exec-proven%20on%20retail%2014.00-brightgreen)](findings/state/STATUS.md)
-[![Kernel R/W](https://img.shields.io/badge/kernel%20R%2FW-in%20active%20development-orange)](findings/PROGRESS_AUDIT.md)
+[![14.00 kernel R/W milestone](https://img.shields.io/badge/14.00%20kernel%20R%2FW%20milestone-100%25-brightgreen)](findings/RETAIL_14_00_KERNEL_RW_2026-12-18.md)
 [![Offline tests](https://img.shields.io/badge/offline%20tests-passing-brightgreen)](tools/verify_offline.py)
 [![POCs](https://img.shields.io/badge/proof--of--concept-writeups-informational)](POCs/)
 
@@ -18,13 +18,15 @@ WebKit userland exploitation, kernel attack-surface analysis, and a reproducible
 ---
 
 > [!TIP]
-> **New here? Start with the [proof-of-concept writeups in `POCs/`](POCs/).** Each one documents a demonstrated stage of the chain: what it does, how it was produced, the exact in-repo evidence files behind it, every claim graded `[M]`/`[R]`/`[I]`, and a plain "what it does **not** prove" section. They are deliberately conservative: nothing there claims kernel read/write or a jailbreak.
+> **New here? Start with the [proof-of-concept writeups in `POCs/`](POCs/) and the [retail 14.00 kernel R/W result](findings/RETAIL_14_00_KERNEL_RW_2026-12-18.md).** Older POCs describe earlier stages and retain their original evidence grades.
 
 ## What is in this drop
 
 Legend: **[PROVEN]** demonstrated on a real console, **[ANALYSIS]** designed or decompiled but not yet run on hardware, **[REPORTED]** asserted in notes or external, **[CLOSED]** tested and ruled out.
 
 ### Proven on retail hardware
+
+- **[PROVEN] Kernel read/write and ELF proof on retail 14.00.** The integrated `probe730` run reached `P730F hit=1024`, GPU physical write with matching flag readback (`P730G2 match=1`, `P730K verifyOk=1`), and compiled ELF execution (`P730JX CODEEXEC=1`, `VERDICT 79`). The **14.00 kernel R/W demonstration milestone is 100% complete**. Hit-rate stability and 14.10–14.23 kernel R/W are separate open work. See [the local evidence report](findings/RETAIL_14_00_KERNEL_RW_2026-12-18.md) and [integrated source](exploit/motosquid-14.00/).
 
 - **[PROVEN] WebKit code execution on retail 14.00.** The chain fired six separate times in one 15 minute window with real `getpid` verdicts (PIDs 91, 92, 175, 79, 80, 157). See [`findings/state/STATUS.md`](findings/state/STATUS.md).
 - **[PROVEN] Forged-vtable RIP control on 14.00.** A six-part plant walks oracle to client to self to vtable and returns cleanly through an attacker-planted `CSSFontFaceSet` client vtable slot. 16 clean controlled returns banked, survival jumps from roughly 8% walk-only to roughly 50% with the plant. See [`findings/state/STATE.md`](findings/state/STATE.md).
@@ -71,7 +73,7 @@ Everything above is yours to clone, read, run offline, and extend. The one thing
 4. Serve to your console on your LAN with `python exploit/host/host.py` and iterate.
 
 > [!IMPORTANT]
-> **Honest status.** Code execution and live native syscalls are proven on retail 14.00, and read-only kernel recon is proven on 14.10. **Kernel read/write is in active development and is not yet verified end to end on any retail firmware.** KASLR is not yet solved on retail 14.00 (the AF_ROUTE stack leak was patched in Sony build r229834). The `kernel.js` payload is built from firmware diffing and bench work, not from a demonstrated retail kernel R/W. This is a research record and a head start, not a one-click jailbreak. A successful chain would be tethered only, because Secure Boot prevents persistence.
+> **Firmware-specific status.** Kernel read/write and the compiled ELF proof have been demonstrated in one retail 14.00 `probe730` run, with readback and cleanup markers. The integrated implementation is in [`exploit/motosquid-14.00/`](exploit/motosquid-14.00/). The older `exploit/kernel.js` and the 14.10 research rubric describe a separate, unverified path. Repeatability on this console, 14.10–14.23 kernel R/W, package execution, and reboot persistence remain open.
 
 ## Repository layout
 
@@ -90,6 +92,8 @@ A fuller explanation of the workflow and conventions is in [`CLAUDE.md`](CLAUDE.
 
 <!-- RESEARCH_PROGRESS:START -->
 ## Research progress
+
+**14.00 kernel R/W demonstration milestone: 100% complete.** See [retail 14.00 evidence](findings/RETAIL_14_00_KERNEL_RW_2026-12-18.md). The meter below scores the separate 14.10 research rubric and is not an overall 14.00–14.23 completion percentage.
 
 [![14.10 evidence-weighted milestone estimate: 90/100](findings/images/research_progress.svg)](findings/PROGRESS_AUDIT.md)
 

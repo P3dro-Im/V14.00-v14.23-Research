@@ -45,7 +45,7 @@ function gv3_run() {
     K.SENT = 0x5a5a5a5a5a5a5a5an;
     K.DFILL = 0xbdbdbdbdbdbdbdbdn;
     K.HDR = 0xc0055002n;
-      K.HDR  = 0xc0055002n;        // pm4 type3, opcode 0x50, count 5: hdr, ctrl, src(2), dst(2), len = 6 dwords
+      K.HDR  = 0xc0055002n;        // pm4 type3, opcode 0x50, count 5: hdr, ctrl, src(2), dst(2), len = 7 dwords
       K.CTRL = 0x8c00c000n;        // the dma control dword (MotoSquid probe722 L153-163). p919/p920 sent 0xdec05005 and 0: count 7872 for 8 dwords
   }
   const K = globalThis.GV3;

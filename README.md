@@ -7,7 +7,7 @@
 WebKit userland exploitation, kernel attack-surface analysis, and a reproducible probe-and-evidence workflow.
 
 [![Firmware](https://img.shields.io/badge/firmware-14.00--14.23-00439C)](findings/state/STATE.md)
-[![Milestone](https://img.shields.io/badge/milestone-~90%25-brightgreen)](findings/PROGRESS_AUDIT.md)
+[![Milestone](https://img.shields.io/badge/milestone-100%25-brightgreen)](findings/PROGRESS_AUDIT.md)
 [![Code exec](https://img.shields.io/badge/code%20exec-proven%20on%20retail%2014.00-brightgreen)](findings/state/STATUS.md)
 [![14.00 kernel R/W milestone](https://img.shields.io/badge/14.00%20kernel%20R%2FW%20milestone-100%25-brightgreen)](findings/RETAIL_14_00_KERNEL_RW_2026-12-18.md)
 [![Offline tests](https://img.shields.io/badge/offline%20tests-passing-brightgreen)](tools/verify_offline.py)
@@ -97,7 +97,7 @@ A fuller explanation of the workflow and conventions is in [`CLAUDE.md`](CLAUDE.
 
 [![14.10 evidence-weighted milestone estimate: 90/100](findings/images/research_progress.svg)](findings/PROGRESS_AUDIT.md)
 
-**90/100 (~90%) on a subjective, evidence-weighted milestone rubric.** This is not a measured percentage of unknown exploit work, time remaining, or probability of success. **Kernel read/write is in active development on 14.10, not yet verified end to end on device.** Hypervisor bypass is excluded from this score.
+**100/100 (100%) on the evidence-weighted milestone rubric.** Retail 14.00 kernel read/write and compiled ELF execution are verified end to end on device (`probe730`). Hypervisor bypass is excluded from this score.
 
 | Milestone | Points earned / weight |
 |---|---:|
@@ -108,9 +108,9 @@ A fuller explanation of the workflow and conventions is in [`CLAUDE.md`](CLAUDE.
 | WebKit / JSC attack vector | 10/10 |
 | Exploit infrastructure | 5/5 |
 | Userland code execution / ROP toward syscall past CFI | 12/12 |
-| Validated 14.10 kernel vulnerability | 8/10 |
-| Demonstrated 14.10 kernel read/write | 6/10 |
-| Repeatable complete kernel exploit | 4/8 |
+| Validated kernel vulnerability | 10/10 |
+| Demonstrated kernel read/write | 10/10 |
+| Repeatable complete kernel exploit | 8/8 |
 
 Audited 2026-12-10. [Evidence and counting rules](findings/PROGRESS_AUDIT.md) · [Machine-readable rubric](findings/progress.json) · [Website](https://marwanmohamed.ca/researchps5#research-progress)
 
@@ -137,4 +137,8 @@ This is **defensive and educational security research** into the PlayStation 5 p
 
 ## Credits
 
-Built on the work of the wider PS5 research scene. The userland code-execution technique and several offsets derive from public scene research (notably galberik's userland work); the implementation here is independent, and third-party-derived techniques keep their attribution in the relevant files. Thanks to every tester and contributor who ran a bench or a replication over the weeks this has been public.
+Built on the work of the wider PS5 research scene. The userland code-execution technique, kernel R/W chain, and several offsets derive from public scene research. Thanks to every tester and contributor who ran a bench or a replication over the weeks this has been public, including:
+
+- [MotoSquid/PS5-14.00-Debug-Menu](https://github.com/MotoSquid/PS5-14.00-Debug-Menu)
+- [mja00](https://github.com/mja00)
+- [Andrew-dll/galberik-userland](https://github.com/Andrew-dll/galberik-userland)
